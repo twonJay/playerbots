@@ -87,6 +87,7 @@ private:
     bool InitLevelOne();
     void InitAvailableSpells();
     void InitSpecialSpells();
+    void RemovePhaseLockedSpells();
     void InitTalentsTree(bool incremental);
     void InitTalents(uint32 specNo);
     void InitQuests(std::list<uint32>& questMap);

@@ -210,6 +210,8 @@ void RandomItemMgr::BuildRandomItemCache()
             uint32 itemId = fields[2].GetUInt32();
 
             RandomItemType rit = (RandomItemType)type;
+            if (sObjectMgr.IsItemPhaseLocked(itemId))
+                continue;
             randomItemCache[level][rit].push_back(itemId);
             count++;
 
@@ -3357,6 +3359,8 @@ void RandomItemMgr::BuildEquipCache()
             uint32 itemId = fields[5].GetUInt32();
 
             BotEquipKey key(level, clazz, spec, slot, quality);
+            if (sObjectMgr.IsItemPhaseLocked(itemId))
+                continue;
             equipCache[key].push_back(itemId);
             count++;
 
@@ -3620,7 +3624,8 @@ void RandomItemMgr::BuildPotionCache()
                         if (spellInfo->Effect[i] == effect &&
                             (effect != SPELL_EFFECT_ENERGIZE || spellInfo->EffectMiscValue[i] == POWER_MANA))
                         {
-                            potionCache[level / 10][effect].push_back(itemId);
+                            if (!sObjectMgr.IsItemPhaseLocked(itemId))
+                                potionCache[level / 10][effect].push_back(itemId);
                             break;
                         }
                     }
@@ -3680,6 +3685,9 @@ void RandomItemMgr::BuildFoodCache()
                     continue;
 
                 if (proto->Duration & 0x80000000)
+                    continue;
+
+                if (sObjectMgr.IsItemPhaseLocked(itemId))
                     continue;
 
                 foodCache[level / 10][category].push_back(itemId);
@@ -3827,6 +3835,9 @@ void RandomItemMgr::BuildTradeCache()
                 continue;
 
             if (proto->RequiredSkill)
+                continue;
+
+            if (sObjectMgr.IsItemPhaseLocked(itemId))
                 continue;
 
             tradeCache[level / 10].push_back(itemId);

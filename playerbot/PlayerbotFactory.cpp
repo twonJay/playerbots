@@ -352,6 +352,8 @@ void PlayerbotFactory::Randomize(bool incremental, bool syncWithMaster)
         InitTaxiNodes();
     }
 
+    RemovePhaseLockedSpells();
+
     pmo = sPerformanceMonitor.start(PERF_MON_RNDBOT, "PlayerbotFactory_Save");
     sLog.outDetail("Saving to DB...");
     if (sRandomPlayerbotMgr.GetDatabaseDelay("CharacterDatabase") < 10 * IN_MILLISECONDS)
@@ -3411,6 +3413,10 @@ void PlayerbotFactory::InitEquipment(bool incremental, bool syncWithMaster, bool
                     if (std::find(sPlayerbotAIConfig.randomGearBlacklist.begin(), sPlayerbotAIConfig.randomGearBlacklist.end(), proto->ItemId) != sPlayerbotAIConfig.randomGearBlacklist.end())
                         continue;
 
+                    // classic content phases
+                    if (sObjectMgr.IsItemPhaseLocked(proto->ItemId))
+                        continue;
+
                     // skip unique-equippable items if already have one in inventory
                     if (proto->Flags & ITEM_FLAG_UNIQUE_EQUIPPABLE && bot->HasItemCount(proto->ItemId, 1))
                         continue;
@@ -4589,6 +4595,17 @@ void PlayerbotFactory::InitAvailableSpells()
         }
     }
 #endif
+
+    RemovePhaseLockedSpells();
+}
+
+// Classic content phases: drop spell ranks / recipes from phases that are not open yet
+// (the next lower rank is learned in their place)
+void PlayerbotFactory::RemovePhaseLockedSpells()
+{
+    for (uint32 spellId : sObjectMgr.GetPhaseLockedSpells())
+        if (bot->HasSpell(spellId))
+            bot->removeSpell(spellId, false, true);
 }
 
 
