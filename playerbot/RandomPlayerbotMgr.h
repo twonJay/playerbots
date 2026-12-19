@@ -9,6 +9,8 @@
 #include <map>
 #include <list>
 #include <mutex>
+#include <deque>
+#include <set>
 
 class WorldPacket;
 class Player;
@@ -91,6 +93,8 @@ public:
         void InstaRandomize(Player* bot);
         void Randomize(Player* bot);
         void RandomizeFirst(Player* bot);
+        void RandomizeToLevel(Player* bot, uint32 level);
+        uint32 PickBalancedLevel(Player* bot);
         void UpdateGearSpells(Player* bot);
         void ScheduleTeleport(uint32 bot, uint32 time = 0);
         void ScheduleChangeStrategy(uint32 bot, uint32 time = 0);
@@ -188,6 +192,27 @@ public:
         time_t PlayersCheckTimer;
         time_t EventTimeSyncTimer;
         time_t OfflineGroupBotsTimer;
+
+        // Level bracket balancer: re-rolls idle bots from overfull level brackets into short ones.
+        struct BracketRecycle { uint32 guid; uint32 level; };
+        time_t BracketCheckTimer = 0;
+        std::deque<BracketRecycle> bracketRecycleQueue;
+        std::set<uint32> bracketRealFriends;
+        uint32 GetLevelBracket(uint32 level) const;
+        void GetBracketLevelRange(uint32 bracket, uint32& minLevel, uint32& maxLevel) const;
+        std::vector<int32> GetBracketTargets(uint32 total) const;
+        void CountBotBrackets(Team team, std::vector<int32>& counts, Player* exclude = nullptr);
+        bool CanRecycleBot(Player* bot);
+        void LoadRealPlayerFriends();
+        void CheckBracketBalance();
+        void ProcessBracketRecycleQueue();
+        std::map<std::pair<uint32, uint32>, std::vector<WorldLocation>> homeZoneLocCache; // (zone, level) -> spots
+        static uint32 GetHomeZone(uint8 race);
+        bool UsesHomeZone(Player* bot) const;
+        bool IsMisplacedLowLevel(Player* bot) const;
+        void TeleportHome(Player* bot);
+        void DeleteAllPets(Player* bot);
+        std::string FormatBracketLine(Team team);
 #ifdef GenerateBotTests
         time_t AutoTestTimer = 0;
         size_t AutoTestSmokeCursor = 0;
@@ -243,6 +268,7 @@ public:
         std::list<std::string> HandleConsoleFind(std::string param);
 
         std::list<std::string> HandleConsoleStats(std::string param);
+        std::list<std::string> HandleConsoleBrackets(std::string param);
         uint32 ResolveActionHistorySize(Player* bot);
         void ApplyActionHistorySize(Player* bot);
         std::list<std::string> HandleConsoleHistory(std::string param);

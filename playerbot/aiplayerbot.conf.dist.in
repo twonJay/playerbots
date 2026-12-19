@@ -170,6 +170,34 @@ AiPlayerbot.RollBadItemsWithPlayer = 0
 # Chance random bot has max level on first randomize (default 0.15)
 AiPlayerbot.RandomBotMaxLevelChance = 0.15
 
+# Level bracket balancer. Random bots only ever level up, so the low brackets empty out over time.
+# When enabled, every Interval seconds the online random bots of each faction are counted per
+# level bracket (1-9, 10-19, ..., 50-59, max level) and a few idle bots from the most overfull
+# bracket are re-rolled into the shortest one (new level, gear, spells, a zone for that level).
+# First randomizes pick a short bracket too (replaces RandomBotMaxLevelChance), and bot rotation
+# prefers logging in bots from short brackets. Bots grouped with or guilded/befriended by real
+# players, in combat, in an instance or battleground, or near a real player are never re-rolled.
+# Has no effect with SyncLevelWithPlayers or DisableRandomLevels.
+# Console: rndbot brackets
+AiPlayerbot.BracketBalancer.Enable = 0
+# Share of online bots per bracket, one value per bracket from 1-9 up to max level (relative weights).
+AiPlayerbot.BracketBalancer.Targets = 15,15,11,11,11,12,25
+# Seconds between checks.
+AiPlayerbot.BracketBalancer.Interval = 600
+# Bots re-rolled per faction per check: this percent of the total shortfall, clamped to Min/MaxPerCheck.
+AiPlayerbot.BracketBalancer.ShortfallPercent = 25
+AiPlayerbot.BracketBalancer.MinPerCheck = 5
+AiPlayerbot.BracketBalancer.MaxPerCheck = 15
+# Do nothing while no bracket is short by at least this many bots.
+AiPlayerbot.BracketBalancer.Tolerance = 3
+# Bot rotation prefers logging in bots from short brackets.
+AiPlayerbot.BracketBalancer.LoginPreference = 1
+# Bots up to this level stay in their race's home zone: levels 1-5 at the race's starting spot,
+# 6 and up at a spot of their level in the home zone (Elwynn, Dun Morogh, Teldrassil, Durotar,
+# Tirisfal, Mulgore). Each check also sends idle low-level bots home from enemy zones or zones
+# well above their level. 0 = off.
+AiPlayerbot.BracketBalancer.HomeZoneMaxLevel = 9
+
 # Chance bot chooses RPG (Teleport to random camp for their level) instead of grinding
 AiPlayerbot.RandomBotRpgChance = 0.20
 

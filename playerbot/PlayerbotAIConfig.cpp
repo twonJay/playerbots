@@ -173,6 +173,29 @@ bool PlayerbotAIConfig::Initialize()
     randomGearProgression = config.GetBoolDefault("AiPlayerbot.RandomGearProgression", true);
     randomGearLoweringChance = config.GetFloatDefault("AiPlayerbot.RandomGearLoweringChance", 0.15f);
     randomBotMaxLevelChance = config.GetFloatDefault("AiPlayerbot.RandomBotMaxLevelChance", 0.15f);
+
+    bracketBalancerEnabled = config.GetBoolDefault("AiPlayerbot.BracketBalancer.Enable", false);
+    LoadList<std::vector<uint32> >(config.GetStringDefault("AiPlayerbot.BracketBalancer.Targets", "15,15,11,11,11,12,25"), bracketBalancerTargets);
+    bracketBalancerInterval = config.GetIntDefault("AiPlayerbot.BracketBalancer.Interval", 600);
+    bracketBalancerShortfallPercent = config.GetIntDefault("AiPlayerbot.BracketBalancer.ShortfallPercent", 25);
+    bracketBalancerMinPerCheck = config.GetIntDefault("AiPlayerbot.BracketBalancer.MinPerCheck", 5);
+    bracketBalancerMaxPerCheck = config.GetIntDefault("AiPlayerbot.BracketBalancer.MaxPerCheck", 15);
+    bracketBalancerTolerance = config.GetIntDefault("AiPlayerbot.BracketBalancer.Tolerance", 3);
+    bracketBalancerLoginPreference = config.GetBoolDefault("AiPlayerbot.BracketBalancer.LoginPreference", true);
+    bracketBalancerHomeZoneMaxLevel = config.GetIntDefault("AiPlayerbot.BracketBalancer.HomeZoneMaxLevel", 9);
+    if (bracketBalancerMinPerCheck > bracketBalancerMaxPerCheck)
+        bracketBalancerMinPerCheck = bracketBalancerMaxPerCheck;
+    {
+        uint32 targetSum = 0;
+        for (uint32 target : bracketBalancerTargets)
+            targetSum += target;
+
+        if (bracketBalancerEnabled && (bracketBalancerTargets.size() < 2 || !targetSum))
+        {
+            sLog.outError("AiPlayerbot.BracketBalancer.Targets needs one share per 10-level bracket (1-9, 10-19, ..., max level); the bracket balancer is disabled.");
+            bracketBalancerEnabled = false;
+        }
+    }
     rollBadItemsWithPlayer = config.GetBoolDefault("AiPlayerbot.RollBadItemsWithPlayer", false);
     randomBotRpgChance = config.GetFloatDefault("AiPlayerbot.RandomBotRpgChance", 0.35f);
     usePotionChance = config.GetFloatDefault("AiPlayerbot.UsePotionChance", 1.0f);

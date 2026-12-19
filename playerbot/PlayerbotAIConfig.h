@@ -170,6 +170,11 @@ public:
     float randomGearLoweringChance;
     bool rollBadItemsWithPlayer;
     float randomBotMaxLevelChance;
+    bool bracketBalancerEnabled;
+    std::vector<uint32> bracketBalancerTargets;
+    uint32 bracketBalancerInterval, bracketBalancerShortfallPercent, bracketBalancerMinPerCheck, bracketBalancerMaxPerCheck, bracketBalancerTolerance;
+    bool bracketBalancerLoginPreference;
+    uint32 bracketBalancerHomeZoneMaxLevel;
     float randomBotRpgChance;
     float usePotionChance;
     float attackEmoteChance;

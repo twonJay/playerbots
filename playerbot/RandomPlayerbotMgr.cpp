@@ -312,6 +312,7 @@ RandomPlayerbotMgr::RandomPlayerbotMgr()
         PlayersCheckTimer = 0;
         EventTimeSyncTimer = 0;
         OfflineGroupBotsTimer = 0;
+        BracketCheckTimer = time(nullptr);
         guildsDeleted = false;
         arenaTeamsDeleted = false;
 
@@ -1034,6 +1035,20 @@ void RandomPlayerbotMgr::UpdateAIInternal(uint32 elapsed, bool minimal)
 
     LoginFreeBots();
 
+    if (sPlayerbotAIConfig.bracketBalancerEnabled && !sPlayerbotAIConfig.syncLevelWithPlayers && !sPlayerbotAIConfig.disableRandomLevels && !sWorld.IsShutdowning())
+    {
+        // Only balance a (nearly) full population; during the startup login burst the counts are meaningless.
+        if (time(nullptr) > (BracketCheckTimer + time_t(sPlayerbotAIConfig.bracketBalancerInterval)))
+        {
+            if (GetPlayerbotsAmount() * 10 >= maxAllowedBotCount * 9)
+                CheckBracketBalance();
+            else
+                BracketCheckTimer = time(nullptr);
+        }
+
+        ProcessBracketRecycleQueue();
+    }
+
     //sLog.outString("[char %d, bot %d]", CharacterDatabase.m_threadBody->m_sqlQueue.size(), CharacterDatabase.m_threadBody->m_sqlQueue.size());
    
     LogPlayerLocation();
@@ -1472,6 +1487,20 @@ uint32 RandomPlayerbotMgr::AddRandomBots()
 
         bool enoughBotsForCriteria = true;
 
+        // Bracket balancer: in the first pass only log in bots whose level bracket is short.
+        bool bracketPreference = sPlayerbotAIConfig.bracketBalancerEnabled && sPlayerbotAIConfig.bracketBalancerLoginPreference && !sPlayerbotAIConfig.syncLevelWithPlayers;
+        std::vector<int32> bracketRoom[2];
+        if (bracketPreference)
+        {
+            std::vector<int32> targets = GetBracketTargets(maxAllowedBotCount / 2);
+            for (uint32 side = 0; side < 2; ++side)
+            {
+                CountBotBrackets(side ? HORDE : ALLIANCE, bracketRoom[side]);
+                for (size_t i = 0; i < targets.size(); ++i)
+                    bracketRoom[side][i] = targets[i] - bracketRoom[side][i];
+            }
+        }
+
         for (uint32 noCriteria = 0; noCriteria < 3; noCriteria++)
         {
             int32  classRaceAllowed[MAX_CLASSES][MAX_RACES] = { 0 };
@@ -1568,6 +1597,16 @@ uint32 RandomPlayerbotMgr::AddRandomBots()
 
                     if (classRaceAllowed[cls][race] <= 0)
                         continue;
+
+                    bool wasRandomized = sPlayerbotAIConfig.instantRandomize ? totaltime : level > 1;
+                    uint32 side = Player::TeamForRace(race) == HORDE ? 1 : 0;
+                    if (bracketPreference && wasRandomized)
+                    {
+                        int32& room = bracketRoom[side][GetLevelBracket(level)];
+                        if (!noCriteria && room <= 0)
+                            continue;
+                        room--;
+                    }
 
                     SetEventValue(guid, "add", 1, urand(sPlayerbotAIConfig.minRandomBotInWorldTime, sPlayerbotAIConfig.maxRandomBotInWorldTime));
                     SetEventValue(guid, "logout", 0, 0);
@@ -2860,7 +2899,7 @@ void RandomPlayerbotMgr::RandomTeleport(Player* bot, std::vector<WorldLocation>&
                 {
                     if ((zoneId == 12 || zoneId == 40) && bot->getRace() != RACE_HUMAN)
                         continue;
-                    if ((zoneId == 1 || zoneId == 38) && bot->getRace() != RACE_DWARF)
+                    if ((zoneId == 1 || zoneId == 38) && bot->getRace() != RACE_DWARF && bot->getRace() != RACE_GNOME)
                         continue;
                     if ((zoneId == 85 || zoneId == 130) && bot->getRace() != RACE_UNDEAD)
                         continue;
@@ -3237,6 +3276,12 @@ void RandomPlayerbotMgr::RandomTeleportForLevel(Player* bot, bool activeOnly)
     if (bot->InBattleGround())
         return;
 
+    if (UsesHomeZone(bot))
+    {
+        TeleportHome(bot);
+        return;
+    }
+
     sLog.outDetail("Preparing location to random teleporting bot %s for level %u", bot->GetName(), bot->GetLevel());
     RandomTeleport(bot, locsPerLevelCache[bot->GetLevel()], false, activeOnly);
     Refresh(bot);
@@ -3372,6 +3417,9 @@ void RandomPlayerbotMgr::RandomizeFirst(Player* bot)
     if (urand(0, 100) < 100 * sPlayerbotAIConfig.randomBotMaxLevelChance && level < maxLevel)
         level = maxLevel;
 
+    if (sPlayerbotAIConfig.bracketBalancerEnabled && !sPlayerbotAIConfig.syncLevelWithPlayers)
+        level = PickBalancedLevel(bot);
+
 #ifndef MANGOSBOT_ZERO
     if (sWorldState.GetExpansion() == EXPANSION_NONE && level > 60)
         level = 60;
@@ -3403,6 +3451,9 @@ void RandomPlayerbotMgr::RandomizeFirst(Player* bot)
 
     if (bot->GetGroup() && !hasPlayer)
         bot->RemoveFromGroup();
+
+    if (UsesHomeZone(bot) && bot->GetZoneId() != GetHomeZone(bot->getRace()))
+        TeleportHome(bot);
 }
 
 uint32 RandomPlayerbotMgr::GetZoneLevel(uint16 mapId, float teleX, float teleY, float teleZ)
@@ -3725,6 +3776,7 @@ bool RandomPlayerbotMgr::HandlePlayerbotConsoleCommand(ChatHandler* handler, cha
     handlers["help"] = &RandomPlayerbotMgr::HandleHelp;
     handlers["reset"] = &RandomPlayerbotMgr::HandleConsoleReset;
     handlers["stats"] = &RandomPlayerbotMgr::HandleConsoleStats;
+    handlers["brackets"] = &RandomPlayerbotMgr::HandleConsoleBrackets;
     handlers["update"] = &RandomPlayerbotMgr::HandleConsoleUpdate;
     handlers["pid "] = &RandomPlayerbotMgr::HandleConsolePid;
     handlers["diff"] = &RandomPlayerbotMgr::HandleConsoleDiff;
@@ -5137,6 +5189,7 @@ std::unordered_map<std::string, std::string> RandomPlayerbotMgr::GetCommandTexts
         {"reset", "Reset all random bots and clear event cache.\nUsage: reset"},
         {"diff", "Show server performance metrics.\nUsage: diff [player_diff] [empty_diff]"},
         {"stats", "Print bot statistics.\nUsage: stats"},
+        {"brackets", "Show online random bots per level bracket and faction against the bracket balancer targets.\nUsage: brackets"},
         {"sample", "Show a compact row for the first N bots.\nUsage: sample [N] [filter]"},
         {"find", "Show a compact row for every bot matching a filter.\nUsage: find [filter] [N]"},
         {"history", "Set per-bot action history size (0 = off).\nUsage: history <off|on|N> | history <botname> <off|on|N>"},
@@ -5849,4 +5902,514 @@ void RandomPlayerbotMgr::OnBotDeleted(uint32 botGuid, uint32 accountId)
             }
         }
     }
+}
+// ---------------------------------------------------------------------------
+// Level bracket balancer
+//
+// Random bots get a level once and then only level up, so over time the low
+// brackets empty out. Every BracketBalancer.Interval seconds this counts the
+// online random bots per faction in each 10-level bracket (1-9, 10-19, ...,
+// max level), compares that with the configured shares and re-rolls a few idle
+// bots from the most overfull bracket into the shortest one (new level, gear,
+// spells and a zone for that level). Recycles are queued and done one per
+// manager update so a batch never lands in a single world tick.
+// ---------------------------------------------------------------------------
+
+uint32 RandomPlayerbotMgr::GetLevelBracket(uint32 level) const
+{
+    uint32 count = sPlayerbotAIConfig.bracketBalancerTargets.size();
+    uint32 bracket = level / 10;
+    return bracket < count ? bracket : count - 1;
+}
+
+void RandomPlayerbotMgr::GetBracketLevelRange(uint32 bracket, uint32& minLevel, uint32& maxLevel) const
+{
+    uint32 count = sPlayerbotAIConfig.bracketBalancerTargets.size();
+    uint32 worldMax = std::min(sPlayerbotAIConfig.randomBotMaxLevel, sWorld.getConfig(CONFIG_UINT32_MAX_PLAYER_LEVEL));
+
+    minLevel = std::max(bracket * 10, std::max(1u, sPlayerbotAIConfig.randomBotMinLevel));
+    maxLevel = bracket + 1 >= count ? worldMax : std::min(worldMax, bracket * 10 + 9);
+
+    if (minLevel > maxLevel)
+        minLevel = maxLevel;
+}
+
+std::vector<int32> RandomPlayerbotMgr::GetBracketTargets(uint32 total) const
+{
+    const std::vector<uint32>& shares = sPlayerbotAIConfig.bracketBalancerTargets;
+    uint32 shareSum = 0;
+    for (uint32 share : shares)
+        shareSum += share;
+
+    std::vector<int32> targets(shares.size(), 0);
+    if (!shareSum)
+        return targets;
+
+    for (size_t i = 0; i < shares.size(); ++i)
+        targets[i] = int32(float(total) * shares[i] / shareSum + 0.5f);
+
+    return targets;
+}
+
+void RandomPlayerbotMgr::CountBotBrackets(Team team, std::vector<int32>& counts, Player* exclude)
+{
+    counts.assign(sPlayerbotAIConfig.bracketBalancerTargets.size(), 0);
+    ForEachPlayerbot([&](Player* bot)
+    {
+        if (bot == exclude || bot->GetTeam() != team)
+            return;
+
+        if (!IsRandomBot(bot) || sPlayerbotAIConfig.IsFreeAltBot(bot))
+            return;
+
+        counts[GetLevelBracket(bot->GetLevel())]++;
+    });
+}
+
+bool RandomPlayerbotMgr::CanRecycleBot(Player* bot)
+{
+    if (!bot || !bot->IsInWorld() || bot->IsBeingTeleported() || !bot->GetSession() || bot->GetSession()->isLogingOut())
+        return false;
+
+    PlayerbotAI* ai = bot->GetPlayerbotAI();
+    if (!ai || !IsRandomBot(bot) || sPlayerbotAIConfig.IsFreeAltBot(bot))
+        return false;
+
+    // Anything that ties the bot to a real player: a group (also covers hardcore
+    // dungeon groups), a real-player master, a guild led by a real player, or a
+    // real player's friends list.
+    if (bot->GetGroup() || ai->HasRealPlayerMaster() || ai->IsInRealGuild())
+        return false;
+
+    if (bracketRealFriends.find(bot->GetGUIDLow()) != bracketRealFriends.end())
+        return false;
+
+    if (bot->IsInCombat() || bot->IsTaxiFlying() || bot->GetTransport())
+        return false;
+
+    if (bot->InBattleGround() || bot->InBattleGroundQueue() || !bot->GetMap() || bot->GetMap()->Instanceable())
+        return false;
+
+    // Never make a bot vanish or change level in front of a real player.
+    if (ai->HasPlayerNearby(sPlayerbotAIConfig.sightDistance))
+        return false;
+
+    return true;
+}
+
+void RandomPlayerbotMgr::LoadRealPlayerFriends()
+{
+    bracketRealFriends.clear();
+
+    auto result = CharacterDatabase.Query("SELECT s.friend, c.account FROM character_social s JOIN characters c ON c.guid = s.guid WHERE s.flags & 1");
+    if (!result)
+        return;
+
+    do
+    {
+        Field* fields = result->Fetch();
+        uint32 friendGuid = fields[0].GetUInt32();
+        uint32 ownerAccount = fields[1].GetUInt32();
+
+        if (!sPlayerbotAIConfig.IsInRandomAccountList(ownerAccount))
+            bracketRealFriends.insert(friendGuid);
+    } while (result->NextRow());
+}
+
+std::string RandomPlayerbotMgr::FormatBracketLine(Team team)
+{
+    std::vector<int32> counts;
+    CountBotBrackets(team, counts);
+
+    uint32 total = 0;
+    for (int32 count : counts)
+        total += count;
+
+    std::vector<int32> targets = GetBracketTargets(total);
+
+    std::ostringstream out;
+    out << (team == ALLIANCE ? "Alliance" : "Horde") << " " << total << " online:";
+    for (size_t i = 0; i < counts.size(); ++i)
+    {
+        uint32 minLevel, maxLevel;
+        GetBracketLevelRange(i, minLevel, maxLevel);
+        out << " " << minLevel;
+        if (maxLevel != minLevel)
+            out << "-" << maxLevel;
+        out << " " << counts[i] << "/" << targets[i];
+    }
+
+    return out.str();
+}
+
+uint32 RandomPlayerbotMgr::PickBalancedLevel(Player* bot)
+{
+    std::vector<int32> counts;
+    CountBotBrackets(bot->GetTeam(), counts, bot);
+
+    uint32 total = 1; // this bot
+    for (int32 count : counts)
+        total += count;
+
+    std::vector<int32> targets = GetBracketTargets(total);
+
+    int32 bestShortfall = 0;
+    uint32 bracket = 0;
+    for (size_t i = 0; i < counts.size(); ++i)
+    {
+        if (targets[i] - counts[i] > bestShortfall)
+        {
+            bestShortfall = targets[i] - counts[i];
+            bracket = i;
+        }
+    }
+
+    // Nothing short: pick a bracket weighted by its share.
+    if (!bestShortfall)
+    {
+        uint32 shareSum = 0;
+        for (uint32 share : sPlayerbotAIConfig.bracketBalancerTargets)
+            shareSum += share;
+
+        uint32 roll = urand(1, std::max(1u, shareSum));
+        for (size_t i = 0; i < sPlayerbotAIConfig.bracketBalancerTargets.size(); ++i)
+        {
+            uint32 share = sPlayerbotAIConfig.bracketBalancerTargets[i];
+            if (roll <= share)
+            {
+                bracket = i;
+                break;
+            }
+            roll -= share;
+        }
+    }
+
+    uint32 minLevel, maxLevel;
+    GetBracketLevelRange(bracket, minLevel, maxLevel);
+    return urand(minLevel, maxLevel);
+}
+
+void RandomPlayerbotMgr::RandomizeToLevel(Player* bot, uint32 level)
+{
+    auto pmo = sPerformanceMonitor.start(PERF_MON_RNDBOT, "RandomizeToLevel");
+
+    // Pets keep their old level and spells; drop them all. Hunters of level 10+
+    // get a fresh pet from the factory, warlocks summon a new demon themselves.
+    if (level < bot->GetLevel())
+        DeleteAllPets(bot);
+
+    SetValue(bot, "level", level);
+    PlayerbotFactory factory(bot, level);
+    factory.Randomize(false, false);
+
+    // schedule randomise
+    uint32 randomTime = urand(sPlayerbotAIConfig.minRandomBotRandomizeTime, sPlayerbotAIConfig.maxRandomBotRandomizeTime);
+    SetEventValue(bot->GetGUIDLow(), "randomize", 1, randomTime);
+
+    bool hasPlayer = bot->GetPlayerbotAI()->HasRealPlayerMaster();
+    bot->GetPlayerbotAI()->Reset(!hasPlayer);
+
+    if (bot->GetGroup() && !hasPlayer)
+        bot->RemoveFromGroup();
+}
+
+void RandomPlayerbotMgr::CheckBracketBalance()
+{
+    BracketCheckTimer = time(nullptr);
+
+    // Let the previous batch finish first.
+    if (!bracketRecycleQueue.empty())
+        return;
+
+    LoadRealPlayerFriends();
+
+    const uint32 bracketCount = sPlayerbotAIConfig.bracketBalancerTargets.size();
+
+    for (Team team : { ALLIANCE, HORDE })
+    {
+        std::vector<int32> counts(bracketCount, 0);
+        std::vector<std::vector<uint32>> candidates(bracketCount);
+        uint32 total = 0;
+
+        ForEachPlayerbot([&](Player* bot)
+        {
+            if (bot->GetTeam() != team || !IsRandomBot(bot) || sPlayerbotAIConfig.IsFreeAltBot(bot))
+                return;
+
+            uint32 bracket = GetLevelBracket(bot->GetLevel());
+            counts[bracket]++;
+            total++;
+
+            if (CanRecycleBot(bot))
+                candidates[bracket].push_back(bot->GetGUIDLow());
+        });
+
+        if (!total)
+            continue;
+
+        std::vector<int32> targets = GetBracketTargets(total);
+        std::vector<int32> diff(bracketCount);
+        int32 totalShortfall = 0, maxShortfall = 0;
+        for (uint32 i = 0; i < bracketCount; ++i)
+        {
+            diff[i] = targets[i] - counts[i];
+            if (diff[i] > 0)
+                totalShortfall += diff[i];
+            maxShortfall = std::max(maxShortfall, diff[i]);
+        }
+
+        std::string status = FormatBracketLine(team);
+
+        if (maxShortfall < int32(sPlayerbotAIConfig.bracketBalancerTolerance))
+        {
+            sLog.outString("BracketBalancer: %s - balanced", status.c_str());
+            continue;
+        }
+
+        uint32 amount = uint32(std::ceil(totalShortfall * sPlayerbotAIConfig.bracketBalancerShortfallPercent / 100.0f));
+        amount = std::max(amount, sPlayerbotAIConfig.bracketBalancerMinPerCheck);
+        amount = std::min(amount, sPlayerbotAIConfig.bracketBalancerMaxPerCheck);
+        amount = std::min(amount, uint32(totalShortfall));
+
+        for (auto& list : candidates)
+            std::shuffle(list.begin(), list.end(), *GetRandomGenerator());
+
+        uint32 queued = 0;
+        while (queued < amount)
+        {
+            int32 shortest = -1, donor = -1;
+            for (uint32 i = 0; i < bracketCount; ++i)
+            {
+                if (diff[i] > 0 && (shortest < 0 || diff[i] > diff[shortest]))
+                    shortest = i;
+
+                if (diff[i] < 0 && !candidates[i].empty() && (donor < 0 || diff[i] < diff[donor]))
+                    donor = i;
+            }
+
+            if (shortest < 0 || donor < 0)
+                break;
+
+            uint32 minLevel, maxLevel;
+            GetBracketLevelRange(shortest, minLevel, maxLevel);
+
+            bracketRecycleQueue.push_back({ candidates[donor].back(), urand(minLevel, maxLevel) });
+            candidates[donor].pop_back();
+            diff[shortest]--;
+            diff[donor]++;
+            queued++;
+        }
+
+        sLog.outString("BracketBalancer: %s - recycling %u", status.c_str(), queued);
+    }
+
+    if (sPlayerbotAIConfig.bracketBalancerHomeZoneMaxLevel)
+    {
+        std::vector<uint32> misplaced;
+        ForEachPlayerbot([&](Player* bot)
+        {
+            if (IsMisplacedLowLevel(bot) && CanRecycleBot(bot))
+                misplaced.push_back(bot->GetGUIDLow());
+        });
+
+        uint32 sent = 0;
+        for (uint32 guid : misplaced)
+        {
+            if (sent >= 2 * sPlayerbotAIConfig.bracketBalancerMaxPerCheck)
+                break;
+            bracketRecycleQueue.push_back({ guid, 0 });
+            sent++;
+        }
+
+        if (!misplaced.empty())
+            sLog.outString("BracketBalancer: %zu low-level bots outside their home area, sending %u home", misplaced.size(), sent);
+    }
+}
+
+void RandomPlayerbotMgr::ProcessBracketRecycleQueue()
+{
+    while (!bracketRecycleQueue.empty())
+    {
+        BracketRecycle entry = bracketRecycleQueue.front();
+        bracketRecycleQueue.pop_front();
+
+        Player* bot = GetPlayerBot(entry.guid);
+        if (!bot || !CanRecycleBot(bot))
+            continue; // gone or busy now; the next check picks someone else
+
+        if (!entry.level)
+        {
+            if (!IsMisplacedLowLevel(bot))
+                continue;
+
+            uint32 fromZone = bot->GetZoneId();
+            TeleportHome(bot);
+            sLog.outString("BracketBalancer: Bot #%u %s <%s> level %u sent home (zone %u -> %u)", entry.guid, bot->GetTeam() == ALLIANCE ? "A" : "H", bot->GetName(), bot->GetLevel(), fromZone, GetHomeZone(bot->getRace()));
+            return;
+        }
+
+        uint32 oldLevel = bot->GetLevel();
+        RandomizeToLevel(bot, entry.level);
+        RandomTeleportForLevel(bot, false);
+
+        sLog.outString("BracketBalancer: Bot #%u %s <%s> level %u -> %u", entry.guid, bot->GetTeam() == ALLIANCE ? "A" : "H", bot->GetName(), oldLevel, bot->GetLevel());
+        return; // one per update
+    }
+}
+
+std::list<std::string> RandomPlayerbotMgr::HandleConsoleBrackets(std::string param)
+{
+    std::list<std::string> messages;
+    if (sPlayerbotAIConfig.bracketBalancerTargets.empty())
+    {
+        messages.push_back("No bracket targets configured.");
+        return messages;
+    }
+
+    messages.push_back(std::string("Bracket balancer is ") + (sPlayerbotAIConfig.bracketBalancerEnabled ? "on" : "off") +
+        ", " + std::to_string(bracketRecycleQueue.size()) + " recycles queued. Online/target per bracket:");
+    messages.push_back(FormatBracketLine(ALLIANCE));
+    messages.push_back(FormatBracketLine(HORDE));
+    return messages;
+}
+
+// ---------------------------------------------------------------------------
+// Home zones for low-level random bots
+//
+// Bots of level <= BracketBalancer.HomeZoneMaxLevel are kept in their race's
+// home zone: levels 1-5 at the race's starting spot, 6-9 at a random spot of
+// their level inside the home zone. RandomTeleport itself does nothing below
+// level 5 and only filters a few zones, so without this a bot re-rolled from
+// level 40 to 3 would stay wherever it was.
+// ---------------------------------------------------------------------------
+
+uint32 RandomPlayerbotMgr::GetHomeZone(uint8 race)
+{
+    switch (race)
+    {
+        case RACE_HUMAN:    return 12;  // Elwynn Forest
+        case RACE_DWARF:
+        case RACE_GNOME:    return 1;   // Dun Morogh
+        case RACE_NIGHTELF: return 141; // Teldrassil
+        case RACE_ORC:
+        case RACE_TROLL:    return 14;  // Durotar
+        case RACE_UNDEAD:   return 85;  // Tirisfal Glades
+        case RACE_TAUREN:   return 215; // Mulgore
+        default:            return 0;
+    }
+}
+
+bool RandomPlayerbotMgr::UsesHomeZone(Player* bot) const
+{
+    if (!sPlayerbotAIConfig.bracketBalancerEnabled || !sPlayerbotAIConfig.bracketBalancerHomeZoneMaxLevel)
+        return false;
+
+    if (!bot || bot->GetLevel() > sPlayerbotAIConfig.bracketBalancerHomeZoneMaxLevel || bot->GetGroup())
+        return false;
+
+    if (!GetHomeZone(bot->getRace()) || !sRandomPlayerbotMgr.IsRandomBot(bot) || sPlayerbotAIConfig.IsFreeAltBot(bot))
+        return false;
+
+    return true;
+}
+
+bool RandomPlayerbotMgr::IsMisplacedLowLevel(Player* bot) const
+{
+    if (!UsesHomeZone(bot) || bot->GetMap()->Instanceable())
+        return false;
+
+    uint32 zoneId = bot->GetZoneId();
+    if (zoneId == GetHomeZone(bot->getRace()))
+        return false;
+
+    AreaTableEntry const* zone = GetAreaEntryByAreaID(zoneId);
+    if (!zone)
+        return true;
+
+    // Own capitals are fine.
+    if (zone->flags & AREA_FLAG_CAPITAL)
+        return (zone->team == AREATEAM_ALLY && bot->GetTeam() != ALLIANCE) || (zone->team == AREATEAM_HORDE && bot->GetTeam() != HORDE);
+
+    if ((zone->team == AREATEAM_ALLY && bot->GetTeam() != ALLIANCE) || (zone->team == AREATEAM_HORDE && bot->GetTeam() != HORDE))
+        return true;
+
+    // A neighbouring 10-20 zone is fine for a level 7-9 bot; Stranglethorn is not.
+    return zone->area_level > int32(bot->GetLevel()) + 6;
+}
+
+void RandomPlayerbotMgr::TeleportHome(Player* bot)
+{
+    uint32 level = bot->GetLevel();
+    uint32 homeZone = GetHomeZone(bot->getRace());
+
+    PlayerInfo const* info = sObjectMgr.GetPlayerInfo(bot->getRace(), bot->getClass());
+    if (!info || !homeZone)
+        return;
+
+    WorldLocation dest(info->mapId, info->positionX, info->positionY, info->positionZ, info->orientation);
+    uint32 destArea = info->areaId;
+
+    if (level > 5)
+    {
+        // Collect spots of this level inside the home zone a few at a time, so the
+        // zone lookups are spread over calls instead of done for the whole cache.
+        std::vector<WorldLocation>& spots = homeZoneLocCache[std::make_pair(homeZone, level)];
+        std::vector<WorldLocation>& all = locsPerLevelCache[level];
+        if (spots.size() < 30 && !all.empty())
+        {
+            for (uint32 attempt = 0; attempt < 40; ++attempt)
+            {
+                WorldLocation const& loc = all[urand(0, all.size() - 1)];
+                if (loc.mapid != info->mapId)
+                    continue;
+
+                uint32 zoneId = 0, areaId = 0;
+                sTerrainMgr.GetZoneAndAreaId(zoneId, areaId, loc.mapid, loc.coord_x, loc.coord_y, loc.coord_z);
+                if (zoneId == homeZone)
+                    spots.push_back(loc);
+            }
+        }
+
+        if (!spots.empty())
+        {
+            WorldLocation const& loc = spots[urand(0, spots.size() - 1)];
+            Map* map = sMapMgr.FindMap(loc.mapid, 0);
+            float z = loc.coord_z;
+            if (map)
+            {
+                float ground = map->GetHeight(loc.coord_x, loc.coord_y, z + 0.5f);
+                if (ground > INVALID_HEIGHT)
+                    z = 0.05f + ground;
+            }
+            dest = WorldLocation(loc.mapid, loc.coord_x, loc.coord_y, z, 0);
+            uint32 zoneId = 0;
+            sTerrainMgr.GetZoneAndAreaId(zoneId, destArea, dest.mapid, dest.coord_x, dest.coord_y, dest.coord_z);
+        }
+    }
+
+    if (bot->IsTaxiFlying())
+        bot->GetMotionMaster()->MovementExpired();
+
+    bot->SetHomebindToLocation(dest, destArea);
+    bot->GetMotionMaster()->Clear();
+    PlayerbotAI::TeleportSafe(bot, dest.mapid, dest.coord_x, dest.coord_y, dest.coord_z, dest.orientation);
+    bot->SendHeartBeat();
+    if (bot->GetPlayerbotAI())
+        bot->GetPlayerbotAI()->Reset(true);
+}
+
+void RandomPlayerbotMgr::DeleteAllPets(Player* bot)
+{
+    if (bot->GetPet())
+        bot->RemovePet(PET_SAVE_AS_DELETED);
+
+    // Dismissed and stabled pets too; they would come back at the old level.
+    auto result = CharacterDatabase.PQuery("SELECT id FROM character_pet WHERE owner = '%u'", bot->GetGUIDLow());
+    if (!result)
+        return;
+
+    do
+    {
+        Pet::DeleteFromDB(result->Fetch()[0].GetUInt32());
+    } while (result->NextRow());
 }
