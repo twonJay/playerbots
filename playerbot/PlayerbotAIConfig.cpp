@@ -183,6 +183,7 @@ bool PlayerbotAIConfig::Initialize()
     bracketBalancerTolerance = config.GetIntDefault("AiPlayerbot.BracketBalancer.Tolerance", 3);
     bracketBalancerLoginPreference = config.GetBoolDefault("AiPlayerbot.BracketBalancer.LoginPreference", true);
     bracketBalancerHomeZoneMaxLevel = config.GetIntDefault("AiPlayerbot.BracketBalancer.HomeZoneMaxLevel", 9);
+    bracketBalancerOutOfDepthLevels = config.GetIntDefault("AiPlayerbot.BracketBalancer.OutOfDepthLevels", 10);
     if (bracketBalancerMinPerCheck > bracketBalancerMaxPerCheck)
         bracketBalancerMinPerCheck = bracketBalancerMaxPerCheck;
     {

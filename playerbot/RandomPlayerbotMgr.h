@@ -194,7 +194,8 @@ public:
         time_t OfflineGroupBotsTimer;
 
         // Level bracket balancer: re-rolls idle bots from overfull level brackets into short ones.
-        struct BracketRecycle { uint32 guid; uint32 level; };
+        // level 0: send a low-level bot home (outOfDepth false) or to a spot of its level (true).
+        struct BracketRecycle { uint32 guid; uint32 level; bool outOfDepth = false; };
         time_t BracketCheckTimer = 0;
         std::deque<BracketRecycle> bracketRecycleQueue;
         std::set<uint32> bracketRealFriends;
@@ -210,6 +211,7 @@ public:
         static uint32 GetHomeZone(uint8 race);
         bool UsesHomeZone(Player* bot) const;
         bool IsMisplacedLowLevel(Player* bot) const;
+        bool IsOutOfDepth(Player* bot) const;
         void TeleportHome(Player* bot);
         void DeleteAllPets(Player* bot);
         std::string FormatBracketLine(Team team);

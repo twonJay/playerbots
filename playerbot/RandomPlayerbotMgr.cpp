@@ -6224,6 +6224,28 @@ void RandomPlayerbotMgr::CheckBracketBalance()
         if (!misplaced.empty())
             sLog.outString("BracketBalancer: %zu low-level bots outside their home area, sending %u home", misplaced.size(), sent);
     }
+
+    if (sPlayerbotAIConfig.bracketBalancerOutOfDepthLevels)
+    {
+        std::vector<uint32> outOfDepth;
+        ForEachPlayerbot([&](Player* bot)
+        {
+            if (IsOutOfDepth(bot) && CanRecycleBot(bot))
+                outOfDepth.push_back(bot->GetGUIDLow());
+        });
+
+        uint32 sent = 0;
+        for (uint32 guid : outOfDepth)
+        {
+            if (sent >= 2 * sPlayerbotAIConfig.bracketBalancerMaxPerCheck)
+                break;
+            bracketRecycleQueue.push_back({ guid, 0, true });
+            sent++;
+        }
+
+        if (!outOfDepth.empty())
+            sLog.outString("BracketBalancer: %zu bots in areas far above their level, moving %u", outOfDepth.size(), sent);
+    }
 }
 
 void RandomPlayerbotMgr::ProcessBracketRecycleQueue()
@@ -6236,6 +6258,20 @@ void RandomPlayerbotMgr::ProcessBracketRecycleQueue()
         Player* bot = GetPlayerBot(entry.guid);
         if (!bot || !CanRecycleBot(bot))
             continue; // gone or busy now; the next check picks someone else
+
+        if (entry.outOfDepth)
+        {
+            if (!IsOutOfDepth(bot))
+                continue;
+
+            uint32 fromZone = bot->GetZoneId();
+            int32 areaLevel = WorldPosition(bot).getAreaLevel();
+            RandomTeleportForLevel(bot, false);
+            if (bot->GetPlayerbotAI())
+                bot->GetPlayerbotAI()->Reset(true); // drop the far travel target so it does not walk back
+            sLog.outString("BracketBalancer: Bot #%u %s <%s> level %u out of depth (zone %u, area level %d), moved for its level", entry.guid, bot->GetTeam() == ALLIANCE ? "A" : "H", bot->GetName(), bot->GetLevel(), fromZone, areaLevel);
+            return;
+        }
 
         if (!entry.level)
         {
@@ -6335,6 +6371,27 @@ bool RandomPlayerbotMgr::IsMisplacedLowLevel(Player* bot) const
 
     // A neighbouring 10-20 zone is fine for a level 7-9 bot; Stranglethorn is not.
     return zone->area_level > int32(bot->GetLevel()) + 6;
+}
+
+// A random bot above the home-zone levels standing in an area far above its level,
+// usually walking the land route to a far quest objective (level 10s crossing the
+// Burning Steppes and Searing Gorge between Elwynn/Redridge and Loch Modan/Dun Morogh).
+// Area level is the playerbots table (exploration level, else mob levels), preloaded at startup.
+bool RandomPlayerbotMgr::IsOutOfDepth(Player* bot) const
+{
+    uint32 margin = sPlayerbotAIConfig.bracketBalancerOutOfDepthLevels;
+    if (!sPlayerbotAIConfig.bracketBalancerEnabled || !margin || !bot || !bot->GetMap() || bot->GetMap()->Instanceable())
+        return false;
+
+    if (!sRandomPlayerbotMgr.IsRandomBot(bot) || sPlayerbotAIConfig.IsFreeAltBot(bot) || UsesHomeZone(bot))
+        return false;
+
+    if (AreaTableEntry const* zone = GetAreaEntryByAreaID(bot->GetZoneId()))
+        if (zone->flags & AREA_FLAG_CAPITAL)
+            return false;
+
+    int32 areaLevel = WorldPosition(bot).getAreaLevel();
+    return areaLevel > 0 && areaLevel > int32(bot->GetLevel() + margin);
 }
 
 void RandomPlayerbotMgr::TeleportHome(Player* bot)

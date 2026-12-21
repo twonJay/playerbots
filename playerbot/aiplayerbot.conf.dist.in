@@ -197,6 +197,10 @@ AiPlayerbot.BracketBalancer.LoginPreference = 1
 # Tirisfal, Mulgore). Each check also sends idle low-level bots home from enemy zones or zones
 # well above their level. 0 = off.
 AiPlayerbot.BracketBalancer.HomeZoneMaxLevel = 9
+# Each check also moves idle random bots (above HomeZoneMaxLevel, not grouped, no real player
+# nearby) to a spot of their level when the area they stand in is more than this many levels
+# above them, e.g. a level 10 that walked into the Burning Steppes on its way to a quest. 0 = off.
+AiPlayerbot.BracketBalancer.OutOfDepthLevels = 10
 
 # Chance bot chooses RPG (Teleport to random camp for their level) instead of grinding
 AiPlayerbot.RandomBotRpgChance = 0.20

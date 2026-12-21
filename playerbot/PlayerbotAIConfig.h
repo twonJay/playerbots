@@ -175,6 +175,7 @@ public:
     uint32 bracketBalancerInterval, bracketBalancerShortfallPercent, bracketBalancerMinPerCheck, bracketBalancerMaxPerCheck, bracketBalancerTolerance;
     bool bracketBalancerLoginPreference;
     uint32 bracketBalancerHomeZoneMaxLevel;
+    uint32 bracketBalancerOutOfDepthLevels;
     float randomBotRpgChance;
     float usePotionChance;
     float attackEmoteChance;
