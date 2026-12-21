@@ -11,6 +11,8 @@
 #include "playerbot/strategy/values/PositionValue.h"
 #include "Entities/Transports.h"
 
+#include <memory>
+
 using namespace MaNGOS;
 
 bool UseMeetingStoneAction::Execute(Event& event)
@@ -75,14 +77,21 @@ private:
 bool SummonAction::Execute(Event& event)
 {
     Player* requester = event.getOwner() ? event.getOwner() : GetMaster();
-    if (!requester || requester->IsBeingTeleported())
+    if (!requester)
         return false;
+
+    if (requester->IsBeingTeleported())
+    {
+        sLog.outString("SummonCmd: %s -> %s refused: requester is teleporting", requester->GetName(), bot->GetName());
+        return false;
+    }
 
     uint32 summonCost = (requester->GetSession()->GetSecurity() <= SEC_PLAYER && requester->isRealPlayer()) ? sPlayerbotAIConfig.botSummonCost : 0;
     bool canPaySummon = requester->GetMoney() >= summonCost;
     std::string summonCostText = "You need " + ChatHelper::formatMoney(summonCost) + " to summon me.";
     auto chargeSummon = [this, requester, summonCost](bool summoned)
     {
+        sLog.outString("SummonCmd: %s -> %s %s, cost %u", requester->GetName(), bot->GetName(), summoned ? "summoned" : "failed", summoned ? summonCost : 0);
         if (summoned && summonCost)
         {
             ai->RunOnOwningThread(requester, [summonCost](Player* payer)
@@ -101,6 +110,7 @@ bool SummonAction::Execute(Event& event)
     {
         if (!canPaySummon)
         {
+            sLog.outString("SummonCmd: %s -> %s refused: requester cannot pay %u", requester->GetName(), bot->GetName(), summonCost);
             ai->TellPlayerNoFacing(requester, summonCostText);
             return false;
         }
@@ -112,7 +122,10 @@ bool SummonAction::Execute(Event& event)
         return Teleport(requester, requester, bot);
 
     if (bot->IsTaxiFlying())
+    {
+        ai->TellPlayerNoFacing(requester, "I am on a flight path");
         return false;
+    }
 
     if (!canPaySummon)
     {
@@ -203,6 +216,13 @@ bool SummonAction::SummonUsingNpcs(Player* requester, Player *summoner, Player *
 
 bool SummonAction::Teleport(Player* requester, Player *summoner, Player *player)
 {
+    if (summoner != player && (summoner->IsBeingTeleported() || player->IsBeingTeleported()))
+    {
+        sLog.outString("SummonCmd: %s -> %s refused: %s is already teleporting", summoner->GetName(), player->GetName(), summoner->IsBeingTeleported() ? summoner->GetName() : player->GetName());
+        ai->TellPlayerNoFacing(requester, player == bot ? "I am already teleporting, try again in a moment" : "You are already teleporting");
+        return false;
+    }
+
     if (!summoner->IsBeingTeleported() && !player->IsBeingTeleported() && summoner != player)
     {
         float followAngle = GetFollowAngle();
@@ -227,7 +247,11 @@ bool SummonAction::Teleport(Player* requester, Player *summoner, Player *player)
                 if (sServerFacade.UnitIsDead(player) && sServerFacade.IsAlive(summoner))
                 {
                     if (!ai->IsSafe(player) || !ai->IsSafe(summoner))
+                    {
+                        sLog.outString("SummonCmd: %s -> %s refused: dead target on another map", summoner->GetName(), player->GetName());
+                        ai->TellPlayerNoFacing(requester, player == bot ? "I am dead too far away, release my spirit or come closer" : "You are dead too far away");
                         return false;
+                    }
 
                     resurrectPlayer = true;
                 }
@@ -239,15 +263,36 @@ bool SummonAction::Teleport(Player* requester, Player *summoner, Player *player)
                 ObjectGuid summonerGuid = summoner->GetObjectGuid();
                 bool moveOnTransport = (summoner->GetTransport() != nullptr);
 
+                // A bot target is moved directly: the request/accept handshake only imitates a
+                // real summon, and it silently fails if the bot enters combat before accepting or
+                // if a later request overwrites the pending one. Real players still get the
+                // request so their client can accept it.
+                bool directTeleport = !player->isRealPlayer();
+
                 bool handled = false;
-                if (resurrectPlayer)
+                const char* path = "direct";
+                if (resurrectPlayer && !directTeleport)
+                {
                     handled = PlayerbotAI::SendResurrectRequest(summoner, player, mapId, x, y, z);
-                if (!handled && !moveOnTransport)
+                    path = "resurrect request";
+                }
+                if (!handled && !moveOnTransport && !directTeleport)
+                {
                     handled = PlayerbotAI::SendSummonRequest(summoner, player, mapId, x, y, z);
+                    path = handled ? "summon request" : "direct (request refused)";
+                }
+
+                sLog.outString("SummonCmd: %s -> %s via %s: map %u zone %u -> map %u (%.1f, %.1f, %.1f)%s%s",
+                    summoner->GetName(), player->GetName(), path, player->GetMapId(), player->GetZoneId(), mapId, x, y, z,
+                    resurrectPlayer ? ", resurrect" : "", moveOnTransport ? ", transport" : "");
 
                 if (!handled)
                 {
-                    ai->RunOnOwningThread(player, [mapId, x, y, z, resurrectPlayer, moveOnTransport, summonerGuid](Player* p)
+                    // Inline when we run on the target's own thread (always the case for a bot
+                    // summoning itself), so the teleport result can be checked. A deferred run
+                    // counts as success.
+                    std::shared_ptr<bool> teleported = std::make_shared<bool>(true);
+                    ai->RunOnOwningThread(player, [mapId, x, y, z, resurrectPlayer, moveOnTransport, summonerGuid, teleported](Player* p)
                     {
                         if (resurrectPlayer)
                         {
@@ -262,7 +307,7 @@ bool SummonAction::Teleport(Player* requester, Player *summoner, Player *player)
                         }
 
                         p->GetMotionMaster()->Clear();
-                        PlayerbotAI::TeleportSafe(p, mapId, x, y, z, 0);
+                        *teleported = PlayerbotAI::TeleportSafe(p, mapId, x, y, z, 0);
                         if (p->isRealPlayer())
                             p->SendHeartBeat();
 
@@ -283,6 +328,13 @@ bool SummonAction::Teleport(Player* requester, Player *summoner, Player *player)
                             }
                         }
                     });
+
+                    if (!*teleported)
+                    {
+                        sLog.outString("SummonCmd: %s -> %s teleport to map %u failed", summoner->GetName(), player->GetName(), mapId);
+                        ai->TellPlayerNoFacing(requester, player == bot ? "I cannot teleport there" : "You cannot be teleported here");
+                        return false;
+                    }
                 }
 
                 if (resurrectPlayer)
@@ -299,7 +351,10 @@ bool SummonAction::Teleport(Player* requester, Player *summoner, Player *player)
     }
 
     if(summoner != player)
+    {
+        sLog.outString("SummonCmd: %s -> %s failed: no spot in line of sight", summoner->GetName(), player->GetName());
         ai->TellPlayerNoFacing(requester, "Not enough place to summon");
+    }
     return false;
 }
 
