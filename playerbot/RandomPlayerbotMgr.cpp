@@ -6351,6 +6351,10 @@ bool RandomPlayerbotMgr::UsesHomeZone(Player* bot) const
 
 bool RandomPlayerbotMgr::IsMisplacedLowLevel(Player* bot) const
 {
+    // A bot that is mid-teleport or still loading has no map, and GetMap() asserts on that.
+    if (!bot || !bot->IsInWorld() || bot->IsBeingTeleported())
+        return false;
+
     if (!UsesHomeZone(bot) || bot->GetMap()->Instanceable())
         return false;
 
@@ -6380,7 +6384,12 @@ bool RandomPlayerbotMgr::IsMisplacedLowLevel(Player* bot) const
 bool RandomPlayerbotMgr::IsOutOfDepth(Player* bot) const
 {
     uint32 margin = sPlayerbotAIConfig.bracketBalancerOutOfDepthLevels;
-    if (!sPlayerbotAIConfig.bracketBalancerEnabled || !margin || !bot || !bot->GetMap() || bot->GetMap()->Instanceable())
+    if (!sPlayerbotAIConfig.bracketBalancerEnabled || !margin || !bot)
+        return false;
+
+    // A bot that is mid-teleport or still loading has no map, and GetMap() asserts on that
+    // (this took the server down every few hours, 2026-12-21/22).
+    if (!bot->IsInWorld() || bot->IsBeingTeleported() || bot->GetMap()->Instanceable())
         return false;
 
     if (!sRandomPlayerbotMgr.IsRandomBot(bot) || sPlayerbotAIConfig.IsFreeAltBot(bot) || UsesHomeZone(bot))
